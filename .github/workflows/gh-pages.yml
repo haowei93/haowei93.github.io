@@ -17,11 +17,9 @@ on:
       save_data_in_github_cache:
         required: true
         type: boolean
-        default: false
       data_cache_prefix:
         required: true
         type: string
-        default: track_data
 
 # Allow one concurrent deployment
 concurrency:
@@ -49,7 +47,11 @@ jobs:
         with:
           # if your default branches is not master, please change it here
           ref: master
-          fetch-depth: 0
+          fetch-depth: 1
+          sparse-checkout: |
+            assets
+            public
+            src
           persist-credentials: false
 
       - name: Cache Data Files
@@ -100,7 +102,7 @@ jobs:
         run: PATH_PREFIX=/ pnpm build
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           # Upload dist repository
           name: pages-artifact
