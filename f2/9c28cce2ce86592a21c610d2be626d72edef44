@@ -1,0 +1,31 @@
+README-CN.md
+  s_63c1d905e79bef::t_3f2d8febb9903f 1128
+run_page/coros_to_garmin_cn.py
+  s_63c1d905e79bef::t_ca08fc631dea68 16,27,33-39,45,59,66,68,85,89,101,161-165
+.github/workflows/run_data_sync.yml
+  s_63c1d905e79bef::t_da728e5303b33d 173-174
+run_page/get_garmin_secret.py
+  s_63c1d905e79bef::t_f84801b230e5f0 17
+test_coros_to_garmin_cn.py
+  s_63c1d905e79bef::t_852c03f0925aac 12-16,45,154-221,225-240
+run_page/garmin_device_adaptor.py
+  s_63c1d905e79bef::t_66e00d22da9728 7,9,19,27-85
+run_page/garmin_sync.py
+  s_63c1d905e79bef::t_5023bbe6d2b3f8 64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "f29c28cce2ce86592a21c610d2be626d72edef44",
+  "prompts": {},
+  "sessions": {
+    "s_63c1d905e79bef": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a207cc-09be-7ce0-9322-8880eba1d5d8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenhaowei <chenhaowei@didiglobal.com>"
+    }
+  }
+}
