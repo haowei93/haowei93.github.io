@@ -4,7 +4,9 @@ from io import BytesIO
 try:
     from fit_tool.fit_file import FitFile
     from fit_tool.fit_file_builder import FitFileBuilder
+    from fit_tool.fit_file_header import FitFileHeader
     from fit_tool.profile.messages.device_info_message import DeviceInfoMessage
+    from fit_tool.profile.messages.file_id_message import FileIdMessage
     from fit_tool.profile.messages.record_message import RecordMessage
 
     FIT_TOOL_AVAILABLE = True
@@ -14,11 +16,71 @@ except ImportError:
 # the device manufacturer and product info can be found in github,
 # https://github.com/garmin/fit-python-sdk/blob/main/garmin_fit_sdk/profile.py
 MANUFACTURER = 1  # Garmin
+FORERUNNER_255_PRODUCT_ID = 3992
 GARMIN_DEVICE_PRODUCT_ID = 3415  # Forerunner 245
 GARMIN_SOFTWARE_VERSION = 3.58
 # The device serial number must be real Garmin will identify device with it
 # here the default number:1234567890 Garmin will recognize it as Forerunner 245
 GARMIN_DEVICE_SERIAL_NUMBER = 1234567890
+
+
+def set_forerunner_255(file_content):
+    """Change only the creator model, leaving recorded samples and sensors intact."""
+    if not FIT_TOOL_AVAILABLE:
+        raise RuntimeError("fit-tool is required to set the device model")
+    fit = FitFile.from_bytes(file_content)
+    # Refuse lossy conversions, e.g. unsupported vendor-specific messages.
+    if fit.to_bytes() != file_content:
+        raise ValueError("FIT cannot be re-encoded losslessly")
+
+    file_id = next(
+        (r.message for r in fit.records if isinstance(r.message, FileIdMessage)), None
+    )
+    if file_id is None:
+        raise ValueError("FIT file has no file ID")
+    has_creator = any(
+        isinstance(record.message, DeviceInfoMessage)
+        and record.message.device_index == 0
+        for record in fit.records
+    )
+    records = []
+    for record in fit.records:
+        message = record.message
+        is_creator = (
+            isinstance(message, DeviceInfoMessage) and message.device_index == 0
+        )
+        if message is not file_id and not is_creator:
+            records.append(record)
+            continue
+
+        # Only redefine the creator. A sensor can share its original local ID.
+        original_definition = message.definition_message
+        message.definition_message = None
+        for field in message.fields:
+            field.growable = True
+        builder = FitFileBuilder()
+        devices = [message]
+        if message is file_id and not has_creator:
+            creator = DeviceInfoMessage(local_id=message.local_id)
+            creator.device_index = 0
+            if file_id.time_created is not None:
+                creator.timestamp = file_id.time_created
+            devices.append(creator)
+        for device in devices:
+            device.manufacturer = MANUFACTURER
+            device.product = FORERUNNER_255_PRODUCT_ID
+            device.product_name = "Forerunner 255"
+            builder.add(device)
+        builder.add(original_definition)
+        records.extend(builder.records)
+
+    header = FitFileHeader(
+        records_size=sum(record.size for record in records),
+        protocol_version=fit.header.protocol_version,
+        profile_version=fit.header.profile_version,
+        gen_crc=fit.header.crc is not None,
+    )
+    return FitFile(header, records).to_bytes()
 
 
 def is_fit_file(file):

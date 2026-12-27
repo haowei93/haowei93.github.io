@@ -170,7 +170,8 @@ jobs:
           COROS_PASSWORD: ${{ secrets.COROS_PASSWORD }}
           GARMIN_SECRET_STRING_CN: ${{ secrets.GARMIN_SECRET_STRING_CN }}
           COROS_GARMIN_LIMIT: ${{ vars.COROS_GARMIN_LIMIT || '30' }}
-        run: python run_page/coros_to_garmin_cn.py --limit "$COROS_GARMIN_LIMIT"
+          COROS_GARMIN_DEVICE: ${{ vars.COROS_GARMIN_DEVICE || 'original' }}
+        run: python -u run_page/coros_to_garmin_cn.py --limit "$COROS_GARMIN_LIMIT" --device "$COROS_GARMIN_DEVICE"
 
       - name: Save COROS to Garmin upload receipts
         if: ${{ !cancelled() && env.RUN_TYPE == 'coros_to_garmin_cn' && hashFiles('.coros-to-garmin-cn.sqlite3') != '' }}

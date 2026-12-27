@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 import httpx
 from coros_sync import Coros
+from garmin_device_adaptor import set_forerunner_255
 from garmin_sync import Garmin
 
 MAX_FIT_SIZE = 50 * 1024 * 1024
@@ -23,17 +24,25 @@ class SyncError(Exception):
     pass
 
 
-async def upload_fit(garmin, path):
+async def upload_fit(garmin, path, device):
     with path.open("rb") as file:
         header = file.read(12)
     if header[8:12] != b".FIT" or path.stat().st_size > MAX_FIT_SIZE:
         raise SyncError("Invalid or oversized FIT activity")
+
+    if device == "fr255":
+        try:
+            converted = set_forerunner_255(path.read_bytes())
+        except Exception as error:
+            raise SyncError("Could not set Forerunner 255 on this FIT file") from error
+        path.write_bytes(converted)
 
     response = await garmin.import_activity_file(path)
     try:
         result = response.json()["detailedImportResult"]
         failures = result.get("failures") or []
         if response.status_code == 202 and result.get("uploadId") and not failures:
+            print("Garmin accepted FIT upload")
             return
         if (
             response.status_code == 409
@@ -47,15 +56,16 @@ async def upload_fit(garmin, path):
                 for failure in failures
             )
         ):
+            print("Garmin reported an existing activity")
             return
     except (AttributeError, KeyError, TypeError, ValueError):
         pass
     raise SyncError(f"Garmin did not accept the upload (HTTP {response.status_code})")
 
 
-async def upload_export(garmin, path):
+async def upload_export(garmin, path, device):
     if not zipfile.is_zipfile(path):
-        await upload_fit(garmin, path)
+        await upload_fit(garmin, path, device)
         return
 
     with zipfile.ZipFile(path) as archive:
@@ -72,11 +82,11 @@ async def upload_export(garmin, path):
             target = path.with_name(f"part-{index}.fit")
             with archive.open(member) as source, target.open("wb") as output:
                 shutil.copyfileobj(source, output)
-            await upload_fit(garmin, target)
+            await upload_fit(garmin, target, device)
             target.unlink()
 
 
-async def sync_activities(coros, garmin, activities, state):
+async def sync_activities(coros, garmin, activities, state, device):
     failures = 0
     for activity_id, sport_type in reversed(activities):
         activity_id = str(activity_id)
@@ -88,7 +98,7 @@ async def sync_activities(coros, garmin, activities, state):
                 )
                 if downloaded is None:
                     raise SyncError("COROS download failed")
-                await upload_export(garmin, path)
+                await upload_export(garmin, path, device)
             except (SyncError, OSError, httpx.HTTPError, zipfile.BadZipFile) as error:
                 detail = (
                     str(error) if isinstance(error, SyncError) else type(error).__name__
@@ -129,9 +139,14 @@ async def run(options, account, password, garmin_secret):
                 print("No new COROS activities to upload.")
                 return 0
 
+            print(
+                f"Uploading {len(pending)} COROS activities as FIT (device: {options.device})"
+            )
             garmin = Garmin(garmin_secret, "CN")
             try:
-                failures = await sync_activities(coros, garmin, pending, state)
+                failures = await sync_activities(
+                    coros, garmin, pending, state, options.device
+                )
             finally:
                 await garmin.req.aclose()
         print(f"Garmin sync finished with {failures} failed activities.")
@@ -142,6 +157,12 @@ async def run(options, account, password, garmin_secret):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--device",
+        choices=("original", "fr255"),
+        default="original",
+        help="FIT creator model for new uploads (default: original)",
+    )
     parser.add_argument(
         "--limit", type=int, default=30, help="most recent COROS activities"
     )
