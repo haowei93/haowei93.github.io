@@ -1,7 +1,5 @@
 import asyncio
 import importlib
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -30,15 +28,17 @@ def import_response(status, *, upload_id=None, message=None):
     )
 
 
-def test_retries_incomplete_zip_and_only_records_confirmed_activities(
-    sync, tmp_path, monkeypatch
+def test_rerun_recovers_deleted_and_failed_fits_without_duplicating_others(
+    sync, monkeypatch
 ):
     fit = b"\x0c\x10\x00\x00\x00\x00\x00\x00.FIT"
     request = SimpleNamespace(aclose=AsyncMock())
     coros = SimpleNamespace(
         init=AsyncMock(),
         req=request,
-        fetch_activity_ids_types=AsyncMock(return_value=[("new", 100), ("old", 100)]),
+        fetch_activity_ids_types=AsyncMock(
+            return_value=[("new", 100), ("old", 100), ("old", 100)]
+        ),
     )
 
     async def download(activity_id, sport_type, file_type, *, target):
@@ -53,29 +53,30 @@ def test_retries_incomplete_zip_and_only_records_confirmed_activities(
         return activity_id, target.name
 
     coros.download_activity = AsyncMock(side_effect=download)
-    responses = iter(
-        [
-            import_response(202, upload_id=1),
-            import_response(202, upload_id=2),
-            import_response(409, message="Another conflict"),
-            import_response(409, message="Duplicate Activity."),
-            import_response(202, upload_id=3),
-        ]
-    )
-    uploaded = []
+    garmin_files = set()
+    accepted = []
+    duplicates = []
+    fail_once = {fit + b"2"}
 
     async def upload(path):
-        uploaded.append(path.read_bytes())
-        return next(responses)
+        content = path.read_bytes()
+        if content in fail_once:
+            fail_once.remove(content)
+            return import_response(409, message="Another conflict")
+        if content in garmin_files:
+            duplicates.append(content)
+            return import_response(409, message="Duplicate Activity.")
+        garmin_files.add(content)
+        accepted.append(content)
+        return import_response(202, upload_id=len(accepted))
 
     garmin = SimpleNamespace(
         req=request, import_activity_file=AsyncMock(side_effect=upload)
     )
     options = SimpleNamespace(
         only_run=True,
-        limit=2,
+        limit=3,
         dry_run=False,
-        state=tmp_path / "state.db",
         device="original",
     )
 
@@ -83,21 +84,19 @@ def test_retries_incomplete_zip_and_only_records_confirmed_activities(
     monkeypatch.setattr(sync, "Garmin", lambda secret, domain: garmin)
 
     assert asyncio.run(sync.run(options, "test", "test", "test")) == 1
-    with closing(sqlite3.connect(options.state)) as state:
-        assert state.execute("SELECT id FROM uploaded").fetchall() == [("old",)]
+    assert accepted == [fit, fit + b"1"]
     assert asyncio.run(sync.run(options, "test", "test", "test")) == 0
+    assert accepted == [fit, fit + b"1", fit + b"2"]
+    assert duplicates == [fit, fit + b"1"]
+
+    garmin_files.remove(fit)
     assert asyncio.run(sync.run(options, "test", "test", "test")) == 0
-
-    assert uploaded == [fit, fit + b"1", fit + b"2", fit + b"1", fit + b"2"]
-    assert coros.download_activity.await_count == 3
-    with closing(sqlite3.connect(options.state)) as state:
-        assert state.execute("SELECT id FROM uploaded ORDER BY id").fetchall() == [
-            ("new",),
-            ("old",),
-        ]
+    assert accepted == [fit, fit + b"1", fit + b"2", fit]
+    assert duplicates == [fit, fit + b"1", fit + b"1", fit + b"2"]
+    assert coros.download_activity.await_count == 6
 
 
-def test_dry_run_does_not_open_garmin_or_create_receipts(sync, tmp_path, monkeypatch):
+def test_dry_run_does_not_open_garmin(sync, monkeypatch):
     coros = SimpleNamespace(
         init=AsyncMock(),
         req=SimpleNamespace(aclose=AsyncMock()),
@@ -107,13 +106,10 @@ def test_dry_run_does_not_open_garmin_or_create_receipts(sync, tmp_path, monkeyp
     monkeypatch.setattr(
         sync, "Garmin", lambda *args: pytest.fail("Dry run contacted Garmin")
     )
-    options = SimpleNamespace(
-        only_run=True, limit=1, dry_run=True, state=tmp_path / "state.db"
-    )
+    options = SimpleNamespace(only_run=True, limit=1, dry_run=True)
     assert asyncio.run(sync.run(options, "test", "test", None)) == 0
     coros.fetch_activity_ids_types.assert_awaited_once_with(only_run=True, limit=1)
     coros.req.aclose.assert_awaited_once()
-    assert not options.state.exists()
 
 
 def test_coros_uses_account_region_and_bounds_pagination(sync, monkeypatch):

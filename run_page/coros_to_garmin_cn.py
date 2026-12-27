@@ -5,9 +5,7 @@ import asyncio
 import hashlib
 import os
 import shutil
-import sqlite3
 import zipfile
-from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -17,7 +15,6 @@ from garmin_device_adaptor import set_forerunner_255
 from garmin_sync import Garmin
 
 MAX_FIT_SIZE = 50 * 1024 * 1024
-DEFAULT_STATE = Path(__file__).resolve().parent.parent / ".coros-to-garmin-cn.sqlite3"
 
 
 class SyncError(Exception):
@@ -86,10 +83,10 @@ async def upload_export(garmin, path, device):
             target.unlink()
 
 
-async def sync_activities(coros, garmin, activities, state, device):
+async def sync_activities(coros, garmin, activities, device):
     failures = 0
-    for activity_id, sport_type in reversed(activities):
-        activity_id = str(activity_id)
+    for activity_id, sport_type in reversed(activities.items()):
+        print(f"COROS activity {activity_id}")
         with TemporaryDirectory(prefix="coros-garmin-") as directory:
             path = Path(directory) / "activity.fit"
             try:
@@ -107,9 +104,6 @@ async def sync_activities(coros, garmin, activities, state, device):
                 failures += 1
                 continue
 
-        with state:
-            state.execute("INSERT OR IGNORE INTO uploaded VALUES (?)", (activity_id,))
-        print(f"COROS activity {activity_id}: present in Garmin Connect China")
     return failures
 
 
@@ -124,31 +118,21 @@ async def run(options, account, password, garmin_secret):
             print(f"COROS returned {len(activities)} activities. Dry run complete.")
             return 0
 
-        options.state.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(options.state)) as state:
-            state.execute("CREATE TABLE IF NOT EXISTS uploaded (id TEXT PRIMARY KEY)")
-            uploaded = {row[0] for row in state.execute("SELECT id FROM uploaded")}
-            pending = list(
-                dict.fromkeys(
-                    (activity_id, sport_type)
-                    for activity_id, sport_type in activities
-                    if str(activity_id) not in uploaded
-                )
-            )
-            if not pending:
-                print("No new COROS activities to upload.")
-                return 0
+        # Deduplicate overlapping COROS pages only within this run. Garmin decides
+        # whether each FIT still exists, so a deleted activity can be imported again.
+        recent = {str(activity_id): sport for activity_id, sport in activities}
+        if not recent:
+            print("No COROS activities found.")
+            return 0
 
-            print(
-                f"Uploading {len(pending)} COROS activities as FIT (device: {options.device})"
-            )
-            garmin = Garmin(garmin_secret, "CN")
-            try:
-                failures = await sync_activities(
-                    coros, garmin, pending, state, options.device
-                )
-            finally:
-                await garmin.req.aclose()
+        print(
+            f"Uploading {len(recent)} COROS activities as FIT (device: {options.device})"
+        )
+        garmin = Garmin(garmin_secret, "CN")
+        try:
+            failures = await sync_activities(coros, garmin, recent, options.device)
+        finally:
+            await garmin.req.aclose()
         print(f"Garmin sync finished with {failures} failed activities.")
         return int(failures > 0)
     finally:
@@ -172,9 +156,6 @@ def main():
     parser.add_argument(
         "--dry-run", action="store_true", help="list count without uploading"
     )
-    parser.add_argument(
-        "--state", type=Path, default=DEFAULT_STATE, help="upload receipt database"
-    )
     options = parser.parse_args()
     if options.limit < 1:
         parser.error("--limit must be positive")
@@ -188,7 +169,7 @@ def main():
         parser.error("GARMIN_SECRET_STRING_CN is required for uploads")
     try:
         return asyncio.run(run(options, account, password, garmin_secret))
-    except (ValueError, httpx.HTTPError, sqlite3.Error, OSError) as error:
+    except (ValueError, httpx.HTTPError, OSError) as error:
         parser.exit(1, f"COROS to Garmin sync failed ({type(error).__name__}).\n")
 
 

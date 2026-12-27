@@ -155,14 +155,6 @@ jobs:
         # If you only want to sync 'type running' add args --only-run, default script is to sync all data (rides , swims, strengths trains, hikes, runs, etc.).
         # python run_page/coros_sync.py ${{ secrets.COROS_ACCOUNT }} ${{ secrets.COROS_PASSWORD }} --only-run
 
-      - name: Restore COROS to Garmin upload receipts
-        if: env.RUN_TYPE == 'coros_to_garmin_cn'
-        uses: actions/cache/restore@v4
-        with:
-          path: .coros-to-garmin-cn.sqlite3
-          key: coros-to-garmin-cn-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: coros-to-garmin-cn-${{ github.ref }}-
-
       - name: Sync COROS activities to Garmin China
         if: env.RUN_TYPE == 'coros_to_garmin_cn'
         env:
@@ -172,13 +164,6 @@ jobs:
           COROS_GARMIN_LIMIT: ${{ vars.COROS_GARMIN_LIMIT || '30' }}
           COROS_GARMIN_DEVICE: ${{ vars.COROS_GARMIN_DEVICE || 'original' }}
         run: python -u run_page/coros_to_garmin_cn.py --limit "$COROS_GARMIN_LIMIT" --device "$COROS_GARMIN_DEVICE"
-
-      - name: Save COROS to Garmin upload receipts
-        if: ${{ !cancelled() && env.RUN_TYPE == 'coros_to_garmin_cn' && hashFiles('.coros-to-garmin-cn.sqlite3') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: .coros-to-garmin-cn.sqlite3
-          key: coros-to-garmin-cn-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run sync Keep_to_strava script
         if: env.RUN_TYPE == 'keep_to_strava_sync'
