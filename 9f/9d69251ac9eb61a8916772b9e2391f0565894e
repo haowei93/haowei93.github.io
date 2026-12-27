@@ -1,0 +1,23 @@
+test_coros_to_garmin_cn.py
+  s_63c1d905e79bef::t_b36f04200a345f 31-32,39-41,56-59,62-71,78,87,89-90,92,94-96,99,109
+README-CN.md
+  s_63c1d905e79bef::t_4d255a5b0e333c 1127-1129
+run_page/coros_to_garmin_cn.py
+  s_63c1d905e79bef::t_bfe0c1308a953e 86,88-89,133,172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "9f9d69251ac9eb61a8916772b9e2391f0565894e",
+  "prompts": {},
+  "sessions": {
+    "s_63c1d905e79bef": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a207cc-09be-7ce0-9322-8880eba1d5d8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenhaowei <chenhaowei@didiglobal.com>"
+    }
+  }
+}
