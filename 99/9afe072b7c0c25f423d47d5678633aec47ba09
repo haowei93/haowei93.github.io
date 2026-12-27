@@ -1,0 +1,33 @@
+README-CN.md
+  s_63c1d905e79bef::t_5d8e24fa75bdfb 1123,1131
+run_page/generator/workouts.py
+  s_63c1d905e79bef::t_b5c58dc76152ca 6,159,165
+run_page/health_auto_export_sync.py
+  s_63c1d905e79bef::t_bede2e19b255b3 22,183
+run_page/coros_to_garmin_cn.py
+  s_63c1d905e79bef::t_212874e8777784 1,16,64,66,83-86,89,101-105,116-120,126-127,160,162-167,173-182,191-192,217
+run_page/gpxtrackposter/track.py
+  s_63c1d905e79bef::t_9dad365c0ccc32 119,365,401
+test_health_auto_export.py
+  s_63c1d905e79bef::t_fc54db18d40899 179-180,193,212-214,249
+test_coros_to_garmin_cn.py
+  s_63c1d905e79bef::t_b5c6490b0e9aab 3-4,16-17,85,157,164,183-185,192-202,243-244,253,260-268,281-284,290-303,310,314,317-318,320-325,333-336,345-349
+run_page/generator/coros.py
+  s_63c1d905e79bef::t_312c6da310df93 1-39,43-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "999afe072b7c0c25f423d47d5678633aec47ba09",
+  "prompts": {},
+  "sessions": {
+    "s_63c1d905e79bef": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a207cc-09be-7ce0-9322-8880eba1d5d8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenhaowei <chenhaowei@didiglobal.com>"
+    }
+  }
+}
