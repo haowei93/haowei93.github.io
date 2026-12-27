@@ -176,6 +176,8 @@ def test_shared_export_respects_source_and_changed_privacy(
 ):
     from datetime import timedelta
 
+    from generator.db import Activity
+
     monkeypatch.setattr("generator.IGNORE_BEFORE_SAVING", filter_before_saving)
     monkeypatch.setattr("polyline_processor.IGNORE_START_END_RANGE", 0.01)
     source, db, output = (tmp_path / name for name in ("in.json", "db", "out.json"))
@@ -188,7 +190,7 @@ def test_shared_export_respects_source_and_changed_privacy(
     generator = importer.Generator(db)
     with generator.session as session:
         session.add(
-            importer.Activity(
+            Activity(
                 run_id=1,
                 name="Other source",
                 type="Run",
@@ -207,6 +209,9 @@ def test_shared_export_respects_source_and_changed_privacy(
 def test_existing_history_dedup_without_cutoff(importer, tmp_path, hae_first):
     from datetime import timedelta
 
+    from generator.db import Activity
+    from sqlalchemy import select
+
     source = tmp_path / "export.json"
     database = tmp_path / "data.db"
     output = tmp_path / "activities.json"
@@ -220,7 +225,7 @@ def test_existing_history_dedup_without_cutoff(importer, tmp_path, hae_first):
 
     with importer.Generator(database).session as session:
         session.add(
-            importer.Activity(
+            Activity(
                 run_id=123,
                 name="Original Strava title",
                 type="Run",
@@ -241,7 +246,7 @@ def test_existing_history_dedup_without_cutoff(importer, tmp_path, hae_first):
         assert original["name"] == "Original Strava title"
         assert original["distance"] == 4800
         with importer.Generator(database).session as session:
-            owners = session.scalars(importer.select(importer.workout_ids.c.run_id))
+            owners = session.scalars(select(importer.workout_ids.c.run_id))
             assert set(owners) == {
                 run["run_id"] for run in runs if run["run_id"] != 123
             }

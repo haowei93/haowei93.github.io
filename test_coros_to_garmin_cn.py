@@ -1,5 +1,7 @@
 import asyncio
 import importlib
+import json
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,6 +13,8 @@ from fit_tool.fit_file_builder import FitFileBuilder
 from fit_tool.profile.messages.device_info_message import DeviceInfoMessage
 from fit_tool.profile.messages.file_id_message import FileIdMessage
 from fit_tool.profile.messages.record_message import RecordMessage
+from fit_tool.profile.messages.session_message import SessionMessage
+from fit_tool.profile.profile_type import Sport, SubSport
 from garmin_fit_sdk import Decoder, Stream
 
 
@@ -78,6 +82,7 @@ def test_rerun_recovers_deleted_and_failed_fits_without_duplicating_others(
         limit=3,
         dry_run=False,
         device="original",
+        update_page=False,
     )
 
     monkeypatch.setattr(sync, "Coros", lambda *args: coros)
@@ -149,14 +154,14 @@ def test_coros_uses_account_region_and_bounds_pagination(sync, monkeypatch):
     ]
 
 
-def activity_fit(with_creator):
+def activity_fit(with_creator, *, start=1790000000000, indoor=False):
     builder = FitFileBuilder()
     file_id = FileIdMessage()
     file_id.type = 4
     file_id.manufacturer = 294
     file_id.product = 42
     file_id.product_name = "COROS"
-    file_id.time_created = 1790000000000
+    file_id.time_created = start
     builder.add(file_id)
     if with_creator:
         creator = DeviceInfoMessage()
@@ -175,14 +180,26 @@ def activity_fit(with_creator):
     for index in range(60):
         point = RecordMessage()
         point.timestamp = file_id.time_created + 1000 * index
-        point.position_lat = 31.1 + 0.00001 * index
-        point.position_long = 120.3 + 0.00002 * index
+        if not indoor:
+            point.position_lat = 31.1 + 0.00001 * index
+            point.position_long = 120.3 + 0.00002 * index
         point.heart_rate = 120 + index
         point.cadence = 85 + index % 5
         point.power = 230 + index
         point.altitude = 10 + index / 5
         point.distance = index * 3
         builder.add(point)
+    session = SessionMessage()
+    session.start_time = start
+    session.sport = Sport.RUNNING
+    if indoor:
+        session.sub_sport = SubSport.TREADMILL
+    session.total_timer_time = 60
+    session.total_elapsed_time = 61
+    session.total_distance = 180
+    session.avg_speed = 3
+    session.avg_heart_rate = 150
+    builder.add(session)
     return builder.build().to_bytes()
 
 
@@ -223,7 +240,8 @@ def test_fit_upload_preserves_all_samples_and_sensors(sync, tmp_path, zipped, de
         return import_response(202, upload_id=1)
 
     garmin = SimpleNamespace(import_activity_file=AsyncMock(side_effect=upload))
-    asyncio.run(sync.upload_export(garmin, path, device))
+    for fit in sync.fit_files(path):
+        asyncio.run(sync.upload_fit(garmin, fit, device))
     garmin.import_activity_file.assert_awaited_once()
 
 
@@ -232,5 +250,100 @@ def test_rejects_tcx_instead_of_renaming_it_to_fit(sync, tmp_path):
     path.write_bytes(b"<TrainingCenterDatabase/>")
     garmin = SimpleNamespace(import_activity_file=AsyncMock())
     with pytest.raises(sync.SyncError, match="Invalid or oversized FIT"):
-        asyncio.run(sync.upload_export(garmin, path, "original"))
+        asyncio.run(sync.upload_fit(garmin, path, "original"))
     garmin.import_activity_file.assert_not_awaited()
+
+
+def test_page_import_preserves_history_and_filters_fit_routes(
+    sync, tmp_path, monkeypatch
+):
+    import polyline
+    from generator import Generator
+    from generator.db import Activity
+
+    monkeypatch.setattr("polyline_processor.IGNORE_START_END_RANGE", 0.01)
+    database = tmp_path / "data.db"
+    output = tmp_path / "activities.json"
+    path = tmp_path / "run.fit"
+    with Generator(database).session as session:
+        session.add(
+            Activity(
+                run_id=123,
+                name="Strava run",
+                type="Run",
+                distance=182,
+                start_date="2026-09-21T14:13:30+00:00",
+                start_date_local="2026-09-21 22:13:30",
+                moving_time=timedelta(seconds=60),
+                elapsed_time=timedelta(seconds=61),
+            )
+        )
+        session.commit()
+
+    runs = {}
+    for index in range(3):
+        path.write_bytes(
+            activity_fit(
+                True, start=1790000000000 + index * 86400000, indoor=index == 2
+            )
+        )
+        runs.update(sync.read_runs(path, str(index)))
+    sync.update_running_page(runs, database, output)
+    first = output.read_bytes()
+    sync.update_running_page(runs, database, output)
+    assert output.read_bytes() == first
+    old, outdoor, indoor = json.loads(first)
+    assert old["run_id"] == 123 and old["name"] == "Strava run"
+    assert outdoor["distance"] == 180
+    assert outdoor["average_heartrate"] == 150
+    assert outdoor["start_date_local"] == "2026-09-22 22:13:20"
+    assert 0 < len(polyline.decode(outdoor["summary_polyline"])) < 60
+    assert indoor["name"] == "Treadmill Run"
+    assert not indoor["summary_polyline"]
+    with Generator(database).session as session:
+        assert (
+            session.get(Activity, outdoor["run_id"]).summary_polyline
+            == outdoor["summary_polyline"]
+        )
+
+
+@pytest.mark.parametrize("status", [202, 409, 500])
+def test_page_uses_same_download_even_when_garmin_fails(
+    sync, tmp_path, monkeypatch, status
+):
+    coros = SimpleNamespace(
+        init=AsyncMock(),
+        req=SimpleNamespace(aclose=AsyncMock()),
+        fetch_activity_ids_types=AsyncMock(return_value=[("run", 100)]),
+    )
+
+    async def download(activity_id, sport_type, file_type, *, target):
+        with ZipFile(target, "w") as archive:
+            archive.writestr("training.FIT", activity_fit(True))
+        return activity_id, target.name
+
+    coros.download_activity = AsyncMock(side_effect=download)
+    response = import_response(
+        status, upload_id=1, message="Duplicate Activity." if status == 409 else None
+    )
+    garmin = SimpleNamespace(
+        req=SimpleNamespace(aclose=AsyncMock()),
+        import_activity_file=AsyncMock(return_value=response),
+    )
+    monkeypatch.setattr(sync, "Coros", lambda *args: coros)
+    monkeypatch.setattr(sync, "Garmin", lambda *args: garmin)
+    output = tmp_path / "activities.json"
+    update = sync.update_running_page
+    monkeypatch.setattr(
+        sync,
+        "update_running_page",
+        lambda runs: update(runs, tmp_path / "data.db", output),
+    )
+    options = SimpleNamespace(
+        only_run=False, limit=30, dry_run=False, device="fr255", update_page=True
+    )
+    result = asyncio.run(sync.run(options, "test", "test", "test"))
+    assert result == (3 if status == 500 else 0)
+    coros.download_activity.assert_awaited_once()
+    garmin.import_activity_file.assert_awaited_once()
+    assert json.loads(output.read_text())[0]["distance"] == 180

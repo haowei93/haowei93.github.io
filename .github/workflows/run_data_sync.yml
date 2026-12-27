@@ -20,6 +20,7 @@ on:
       - run_page/garmin_sync.py
       - run_page/coros_sync.py
       - run_page/coros_to_garmin_cn.py
+      - run_page/generator/coros.py
       - run_page/keep_sync.py
       - run_page/gpx_sync.py
       - run_page/tcx_sync.py
@@ -66,6 +67,7 @@ jobs:
       SAVE_DATA_IN_GITHUB_CACHE: ${{ steps.set_output.outputs.SAVE_DATA_IN_GITHUB_CACHE }}
       DATA_CACHE_PREFIX: ${{ steps.set_output.outputs.DATA_CACHE_PREFIX }}
       BUILD_GH_PAGES: ${{ steps.set_output.outputs.BUILD_GH_PAGES }}
+      COROS_PARTIAL: ${{ steps.coros_sync.outputs.partial }}
 
     steps:
       - name: Select Drive importer for preview
@@ -110,7 +112,7 @@ jobs:
           curl -s https://cloudflare.com/cdn-cgi/trace | grep -E "ip|warp"
 
       - name: Cache Data Files
-        if: env.SAVE_DATA_IN_GITHUB_CACHE == 'true' && !inputs.hae_drive_preview && env.RUN_TYPE != 'coros_to_garmin_cn'
+        if: env.SAVE_DATA_IN_GITHUB_CACHE == 'true' && !inputs.hae_drive_preview
         uses: actions/cache@v4
         with: &sync-data-cache
           path: |
@@ -155,7 +157,8 @@ jobs:
         # If you only want to sync 'type running' add args --only-run, default script is to sync all data (rides , swims, strengths trains, hikes, runs, etc.).
         # python run_page/coros_sync.py ${{ secrets.COROS_ACCOUNT }} ${{ secrets.COROS_PASSWORD }} --only-run
 
-      - name: Sync COROS activities to Garmin China
+      - name: Sync COROS activities to Garmin China and Running Page
+        id: coros_sync
         if: env.RUN_TYPE == 'coros_to_garmin_cn'
         env:
           COROS_ACCOUNT: ${{ secrets.COROS_ACCOUNT }}
@@ -163,7 +166,13 @@ jobs:
           GARMIN_SECRET_STRING_CN: ${{ secrets.GARMIN_SECRET_STRING_CN }}
           COROS_GARMIN_LIMIT: ${{ vars.COROS_GARMIN_LIMIT || '30' }}
           COROS_GARMIN_DEVICE: ${{ vars.COROS_GARMIN_DEVICE || 'original' }}
-        run: python -u run_page/coros_to_garmin_cn.py --limit "$COROS_GARMIN_LIMIT" --device "$COROS_GARMIN_DEVICE"
+        run: |
+          python -u run_page/coros_to_garmin_cn.py --update-page --limit "$COROS_GARMIN_LIMIT" --device "$COROS_GARMIN_DEVICE" || {
+            status=$?
+            if [ "$status" -ne 3 ]; then exit "$status"; fi
+            echo "partial=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Some COROS activities failed. Publishing the available runs."
+          }
 
       - name: Run sync Keep_to_strava script
         if: env.RUN_TYPE == 'keep_to_strava_sync'
@@ -301,7 +310,7 @@ jobs:
           python run_page/db_updater.py
 
       - name: Make svg GitHub profile
-        if: env.RUN_TYPE != 'pass' && !inputs.hae_drive_preview && env.RUN_TYPE != 'coros_to_garmin_cn'
+        if: env.RUN_TYPE != 'pass' && !inputs.hae_drive_preview
         env:
           TITLE: ${{ env.TITLE }}
           TITLE_GRID: ${{ env.TITLE_GRID }}
@@ -317,7 +326,7 @@ jobs:
         # python run_page/gen_svg.py --from-db --title "${{ env.TITLE }}" --type github --github-style "align-monday" --athlete "${{ env.ATHLETE }}" --special-distance 10 --special-distance2 20 --special-color yellow --special-color2 red --output assets/github.svg --use-localtime --min-distance 0.5
         # python run_page/gen_svg.py --from-db --year $(date +"%Y")  --language zh_CN --title "$(date +"%Y") Running" --type github --github-style "align-monday" --athlete "${{ env.ATHLETE }}" --special-distance 10 --special-distance2 20 --special-color yellow --special-color2 red --output assets/github_$(date +"%Y").svg --use-localtime --min-distance 0.5
       - name: Make month of life
-        if: env.GENERATE_MONTH_OF_LIFE == 'true' && !inputs.hae_drive_preview && env.RUN_TYPE != 'coros_to_garmin_cn'
+        if: env.GENERATE_MONTH_OF_LIFE == 'true' && !inputs.hae_drive_preview
         env:
           BIRTHDAY_MONTH: ${{ env.BIRTHDAY_MONTH }}
         run: |
@@ -330,12 +339,12 @@ jobs:
           python run_page/gen_svg.py --from-db --type monthoflife --birth "${{env.BIRTHDAY_MONTH}}" --special-color "#f9d367"  --special-color2 "#f0a1a8" --output assets/mol_skiing.svg --use-localtime --athlete "${{env.ATHLETE}}" --title "Skier Month of Life" --sport-type skiing
 
       - name: Make year summary
-        if: env.GENERATE_MONTH_OF_LIFE == 'true' && !inputs.hae_drive_preview && env.RUN_TYPE != 'coros_to_garmin_cn'
+        if: env.GENERATE_MONTH_OF_LIFE == 'true' && !inputs.hae_drive_preview
         run: |
           python run_page/gen_svg.py --from-db --type year_summary --output assets/year_summary.svg --athlete "${{ env.ATHLETE }}"
 
       - name: Save data to parqent
-        if: env.SAVE_TO_PARQENT == 'true' && !inputs.hae_drive_preview && env.RUN_TYPE != 'coros_to_garmin_cn'
+        if: env.SAVE_TO_PARQENT == 'true' && !inputs.hae_drive_preview
         run: |
           pip install duckdb==1.1.0
           python run_page/save_to_parqent.py
@@ -346,24 +355,36 @@ jobs:
           warp-cli --accept-tos disconnect
 
       - name: Push new runs
-        if: env.SAVE_DATA_IN_GITHUB_CACHE != 'true' && !inputs.hae_drive_preview && env.RUN_TYPE != 'coros_to_garmin_cn'
+        if: env.SAVE_DATA_IN_GITHUB_CACHE != 'true' && !inputs.hae_drive_preview
         run: |
           git config --local user.email 'action@github.com'
           git config --local user.name 'GitHub Action'
           git add .
-          git commit -m 'update new runs' || echo 'nothing to commit'
-          git push || echo 'nothing to push'
+          if ! git diff --cached --quiet; then
+            git commit -m 'update new runs'
+            git push
+          fi
 
       - name: Set Output
         id: set_output
         env:
           SAVE_DATA_IN_GITHUB_CACHE: ${{ env.SAVE_DATA_IN_GITHUB_CACHE }}
           DATA_CACHE_PREFIX: ${{ env.DATA_CACHE_PREFIX }}
-          BUILD_GH_PAGES: ${{ (env.RUN_TYPE != 'coros_to_garmin_cn' && env.BUILD_GH_PAGES) || 'false' }}
+          BUILD_GH_PAGES: ${{ env.BUILD_GH_PAGES }}
         run: |
           echo "SAVE_DATA_IN_GITHUB_CACHE=$SAVE_DATA_IN_GITHUB_CACHE" >> "$GITHUB_OUTPUT"
           echo "DATA_CACHE_PREFIX=$DATA_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
           echo "BUILD_GH_PAGES=$BUILD_GH_PAGES" >> "$GITHUB_OUTPUT"
+
+  report_coros_errors:
+    needs: sync
+    if: needs.sync.outputs.COROS_PARTIAL == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report partial COROS sync
+        run: |
+          echo "::error::Check the COROS sync step for download, import or Garmin upload errors."
+          exit 1
 
   publish_github_pages:
     if: needs.sync.result == 'success' && needs.sync.outputs.BUILD_GH_PAGES == 'true' && !inputs.hae_drive_preview

@@ -1,4 +1,4 @@
-"""Upload COROS FIT activities directly to Garmin Connect China."""
+"""Upload COROS FIT activities to Garmin China and optionally update Running Page."""
 
 import argparse
 import asyncio
@@ -13,6 +13,7 @@ import httpx
 from coros_sync import Coros
 from garmin_device_adaptor import set_forerunner_255
 from garmin_sync import Garmin
+from generator.coros import read_runs, update_running_page
 
 MAX_FIT_SIZE = 50 * 1024 * 1024
 
@@ -60,9 +61,9 @@ async def upload_fit(garmin, path, device):
     raise SyncError(f"Garmin did not accept the upload (HTTP {response.status_code})")
 
 
-async def upload_export(garmin, path, device):
+def fit_files(path):
     if not zipfile.is_zipfile(path):
-        await upload_fit(garmin, path, device)
+        yield path
         return
 
     with zipfile.ZipFile(path) as archive:
@@ -79,11 +80,13 @@ async def upload_export(garmin, path, device):
             target = path.with_name(f"part-{index}.fit")
             with archive.open(member) as source, target.open("wb") as output:
                 shutil.copyfileobj(source, output)
-            await upload_fit(garmin, target, device)
-            target.unlink()
+            try:
+                yield target
+            finally:
+                target.unlink(missing_ok=True)
 
 
-async def sync_activities(coros, garmin, activities, device):
+async def sync_activities(coros, garmin, activities, device, runs):
     failures = 0
     for activity_id, sport_type in reversed(activities.items()):
         print(f"COROS activity {activity_id}")
@@ -95,7 +98,33 @@ async def sync_activities(coros, garmin, activities, device):
                 )
                 if downloaded is None:
                     raise SyncError("COROS download failed")
-                await upload_export(garmin, path, device)
+                for fit in fit_files(path):
+                    # Read the original before any Garmin device adaptation.
+                    if runs is not None:
+                        try:
+                            runs.update(read_runs(fit, activity_id))
+                        except (
+                            ValueError,
+                            TypeError,
+                            KeyError,
+                            OSError,
+                            OverflowError,
+                        ) as error:
+                            print(
+                                f"Running Page FIT import failed: {type(error).__name__}"
+                            )
+                            failures += 1
+                    if garmin is not None:
+                        try:
+                            await upload_fit(garmin, fit, device)
+                        except (SyncError, httpx.HTTPError, OSError) as error:
+                            detail = (
+                                str(error)
+                                if isinstance(error, SyncError)
+                                else type(error).__name__
+                            )
+                            print(f"Garmin upload failed: {detail}")
+                            failures += 1
             except (SyncError, OSError, httpx.HTTPError, zipfile.BadZipFile) as error:
                 detail = (
                     str(error) if isinstance(error, SyncError) else type(error).__name__
@@ -128,12 +157,29 @@ async def run(options, account, password, garmin_secret):
         print(
             f"Uploading {len(recent)} COROS activities as FIT (device: {options.device})"
         )
-        garmin = Garmin(garmin_secret, "CN")
+        runs = {} if options.update_page else None
         try:
-            failures = await sync_activities(coros, garmin, recent, options.device)
+            garmin = Garmin(garmin_secret, "CN")
+        except Exception as error:
+            if runs is None:
+                raise
+            print(f"Garmin authentication failed: {type(error).__name__}")
+            garmin = None
+        try:
+            failures = await sync_activities(
+                coros, garmin, recent, options.device, runs
+            )
         finally:
-            await garmin.req.aclose()
-        print(f"Garmin sync finished with {failures} failed activities.")
+            if garmin is not None:
+                await garmin.req.aclose()
+        if garmin is None:
+            failures += 1
+        print(f"COROS sync finished with {failures} errors.")
+        if runs is not None:
+            update_running_page(runs)
+            # Actions can publish the valid runs and still report partial failures.
+            if failures:
+                return 3
         return int(failures > 0)
     finally:
         await coros.req.aclose()
@@ -141,6 +187,9 @@ async def run(options, account, password, garmin_secret):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--update-page", action="store_true", help="also import runs into Running Page"
+    )
     parser.add_argument(
         "--device",
         choices=("original", "fr255"),
@@ -165,7 +214,7 @@ def main():
     garmin_secret = os.environ.get("GARMIN_SECRET_STRING_CN")
     if not account or not password:
         parser.error("COROS_ACCOUNT and COROS_PASSWORD are required")
-    if not options.dry_run and not garmin_secret:
+    if not options.dry_run and not options.update_page and not garmin_secret:
         parser.error("GARMIN_SECRET_STRING_CN is required for uploads")
     try:
         return asyncio.run(run(options, account, password, garmin_secret))

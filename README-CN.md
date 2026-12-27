@@ -1120,7 +1120,7 @@ python run_page/coros_sync.py ${{ secrets.COROS_ACCOUNT }} ${{ secrets.COROS_PAS
 
 ### COROS 高驰同步到 Garmin 中国区
 
-`coros_to_garmin_cn` 模式将 COROS 运动的 FIT 文件直接上传到 Garmin Connect 中国区。这是独立的 Garmin 备份模式。需要生成本站活动数据时，使用 `coros` 模式。
+`coros_to_garmin_cn` 模式在 Actions 中复用同一份 COROS FIT 文件，向 Garmin Connect 中国区上传活动，同时将跑步记录导入 Running Page，更新统计图和 GitHub Pages。主页按开始时间、距离和时长匹配已有记录，保留原有的 Strava 历史。Garmin 已存在的活动仍可补到主页。
 
 - 在 GitHub Actions 配置 Secrets `COROS_ACCOUNT`、`COROS_PASSWORD` 和 `GARMIN_SECRET_STRING_CN`。
 - Run Data Sync 默认使用 `coros_to_garmin_cn`，每天北京时间 08:00 触发。若仓库已设置变量 `RUN_TYPE`，该值优先。首次可将 `COROS_GARMIN_LIMIT` 设为 `1`，手动运行一次并在 Garmin Connect 检查结果。日常默认检查最近 30 条，补录历史时可提高该值。
@@ -1128,7 +1128,7 @@ python run_page/coros_sync.py ${{ secrets.COROS_ACCOUNT }} ${{ secrets.COROS_PAS
 - 在 Garmin 删除的活动，只要还在上述范围内，下次运行就会尝试补传。已存在的活动通常会被 Garmin 判重，重新提交不会更新其设备信息。
 - 默认保留原设备。将仓库变量 `COROS_GARMIN_DEVICE` 设为 `fr255`（本地使用 `--device fr255`），可将上传的 FIT 文件的记录设备标记为 Garmin Forerunner 255 标准版。若文件无法无损处理，该条会报错。
 
-本地在环境中设置同名凭据后，可以先用 `uv run python run_page/coros_to_garmin_cn.py --dry-run --limit 1` 验证 COROS 登录和列表查询。去掉 `--dry-run` 才会上传。
+本地在环境中设置同名凭据后，可以先用 `uv run python run_page/coros_to_garmin_cn.py --dry-run --limit 1` 验证 COROS 登录和列表查询。去掉 `--dry-run` 才会上传，添加 `--update-page` 同时更新主页数据库和 JSON。若部分活动同步失败，Actions 会发布已成功导入的跑步，并报告同步错误。
 
 ### iGPSPORT
 

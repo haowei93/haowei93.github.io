@@ -6,14 +6,20 @@ import json
 import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import polyline
 from config import JSON_FILE, SQL_FILE
 from generator import Generator
-from generator.db import Activity
-from generator.hae import filter_route, route_policy, workout_ids
-from sqlalchemy import func, insert, inspect, select, update
+from generator.workouts import (
+    filter_route,
+    merge_fields,
+    refresh_route_policy,
+    route_policy,
+    save_workout,
+    workout_ids,
+    write_activities,
+)
+from sqlalchemy import insert, inspect
 
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 RUN_TYPES = {"Running", "Outdoor Run", "Indoor Run", "跑步", "户外 跑步", "室内 跑步"}
@@ -124,13 +130,6 @@ def read_workouts(source, since):
     return parsed, skipped
 
 
-def merge_fields(existing, fields):
-    optional_fields = {"summary_polyline", "average_heartrate", "elevation_gain"}
-    for key, value in fields.items():
-        if key not in optional_fields or key not in existing or value is not None:
-            existing[key] = value
-
-
 def workout_digest(external_id):
     return hashlib.sha256(f"health_auto_export:{external_id}".encode()).digest()
 
@@ -152,87 +151,7 @@ def prepare_ownership(session, policy):
             )
         connection.exec_driver_sql("DROP TABLE health_auto_export_workout_ids")
 
-    # A legacy database may contain unmasked routes, including workouts no
-    # longer present in the source. Reconcile these before exporting the DB.
-    stale = workout_ids.c.route_policy != policy
-    for activity in session.scalars(
-        select(Activity).where(
-            Activity.run_id.in_(select(workout_ids.c.run_id).where(stale))
-        )
-    ):
-        activity.summary_polyline = filter_route(activity.summary_polyline)
-    session.execute(update(workout_ids).where(stale).values(route_policy=policy))
-
-
-def matches_existing_run(session, fields):
-    # Compare the UTC start_date column. SQLite also normalizes ISO offsets.
-    start = datetime.fromisoformat(fields["start_date"])
-    window = timedelta(seconds=90)
-    candidates = session.scalars(
-        select(Activity).where(
-            Activity.type.in_(("Run", "VirtualRun", "TrailRun")),
-            func.datetime(Activity.start_date).between(
-                (start - window).strftime(DATE_FORMAT),
-                (start + window).strftime(DATE_FORMAT),
-            ),
-            ~Activity.run_id.in_(select(workout_ids.c.run_id)),
-        )
-    )
-    distance = fields["distance"]
-    distance_tolerance = max(100, distance * 0.05)
-    for activity in candidates:
-        if (
-            activity.distance is None
-            or abs(activity.distance - distance) > distance_tolerance
-        ):
-            continue
-        for value, key in (
-            (activity.moving_time, "moving_time"),
-            (activity.elapsed_time, "elapsed_time"),
-        ):
-            duration = fields[key].total_seconds()
-            if value and abs(value.total_seconds() - duration) <= max(
-                60, duration * 0.10
-            ):
-                return True
-    return False
-
-
-def save_workout(session, external_id, fields, policy):
-    digest = workout_digest(external_id)
-    # Keep the legacy run ID stable and exactly representable by JavaScript.
-    run_id = -(int.from_bytes(digest[:8], "big") % (2**53 - 1) + 1)
-    owner = session.scalar(
-        select(workout_ids.c.id_digest).where(workout_ids.c.run_id == run_id)
-    )
-    owns_activity = owner == digest.hex()
-    if not owns_activity and (
-        owner is not None or session.get(Activity, run_id) is not None
-    ):
-        raise ValueError(f"Activity ID collision at {run_id}")
-    if matches_existing_run(session, fields):
-        if owns_activity:
-            activity = session.get(Activity, run_id)
-            if activity is not None:
-                session.delete(activity)
-            session.execute(workout_ids.delete().where(workout_ids.c.run_id == run_id))
-        return False
-    if not owns_activity:
-        session.execute(
-            insert(workout_ids).values(
-                id_digest=digest.hex(), run_id=run_id, route_policy=policy
-            )
-        )
-
-    activity = session.get(Activity, run_id)
-    if activity is None:
-        session.add(Activity(run_id=run_id, location_country="", **fields))
-    else:
-        merged = {key: getattr(activity, key) for key in fields}
-        merge_fields(merged, fields)
-        for key, value in merged.items():
-            setattr(activity, key, value)
-    return True
+    refresh_route_policy(session, workout_ids, policy)
 
 
 def import_workouts(source, db_path, output, since=None):
@@ -253,23 +172,15 @@ def import_workouts(source, db_path, output, since=None):
         policy = route_policy()
         prepare_ownership(session, policy)
         imported = sum(
-            save_workout(session, external_id, fields, policy)
+            save_workout(
+                session, workout_ids, workout_digest(external_id), fields, policy
+            )
             for external_id, fields in workouts.items()
         )
         # Generator.load flushes the rows and commits after serialization.
         activities = generator.load()
 
-    with NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=output.parent, delete=False
-    ) as temporary:
-        temporary_path = Path(temporary.name)
-        try:
-            json.dump(activities, temporary, indent=0)
-            temporary.close()
-            temporary_path.replace(output)
-        finally:
-            temporary_path.unlink(missing_ok=True)
-
+    write_activities(output, activities, indent=0)
     return imported, skipped + len(workouts) - imported
 
 

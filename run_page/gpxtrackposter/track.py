@@ -116,7 +116,7 @@ class Track:
                     f"Session message or total distance is missing when loading FIT. for file {self.file_names[0]}, we just ignore this file and continue"
                 )
                 return
-            self._load_fit_data(messages)
+            self.load_fit_data(messages)
         except Exception as e:  # noqa: BLE001
             print(
                 f"Something went wrong when loading FIT. for file {self.file_names[0]}, we just ignore this file and continue"
@@ -362,7 +362,7 @@ class Track:
             else datetime.timedelta(seconds=float(gpx_extensions.get("elapsed_time")))
         )
 
-    def _load_fit_data(self, fit: dict):
+    def load_fit_data(self, fit: dict):
         _polylines = []
         self.polyline_container = []
         message = fit["session_mesgs"][0]
@@ -398,7 +398,7 @@ class Track:
         self.moving_dict["average_speed"] = message.get(
             "enhanced_avg_speed"
         ) or message.get("avg_speed", 0)
-        for record in fit["record_mesgs"]:
+        for record in fit.get("record_mesgs", []):
             if "position_lat" in record and "position_long" in record:
                 lat = record["position_lat"] / SEMICIRCLE
                 lng = record["position_long"] / SEMICIRCLE
