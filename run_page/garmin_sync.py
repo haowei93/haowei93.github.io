@@ -158,16 +158,16 @@ class Garmin:
                 print("garmin upload failed: ", e)
         await self.req.aclose()
 
-    async def upload_activity_from_file(self, file):
-        print("Uploading " + str(file))
+    async def import_activity_file(self, file):
         with open(file, "rb") as f:  # noqa: ASYNC230
             file_body = BytesIO(f.read())
-        files = {"file": (file, file_body)}
+        files = {"file": (os.path.basename(file), file_body)}
+        return await self.req.post(self.upload_url, files=files, headers=self.headers)
 
+    async def upload_activity_from_file(self, file):
+        print("Uploading " + str(file))
         try:
-            res = await self.req.post(
-                self.upload_url, files=files, headers=self.headers
-            )
+            res = await self.import_activity_file(file)
         except Exception as e:  # noqa: BLE001
             print(str(e))
             # just pass for now

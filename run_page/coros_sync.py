@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import os
 import time
+from urllib.parse import urlsplit
 
 import aiofiles
 import httpx
@@ -10,10 +11,10 @@ from config import FOLDER_DICT, JSON_FILE, SQL_FILE
 
 from utils import make_activities_file
 
-COROS_URL_DICT = {
-    "LOGIN_URL": "https://teamcnapi.coros.com/account/login",
-    "DOWNLOAD_URL": "https://teamcnapi.coros.com/activity/detail/download",
-    "ACTIVITY_LIST": "https://teamcnapi.coros.com/activity/query",
+COROS_TEAM_API = {
+    "1": "https://teamapi.coros.com",
+    "2": "https://teamcnapi.coros.com",
+    "3": "https://teameuapi.coros.com",
 }
 
 COROS_TYPE_DICT = {
@@ -30,11 +31,13 @@ class Coros:
     def __init__(self, account, password, is_only_running=False):
         self.account = account
         self.password = password
+        self.is_only_running = is_only_running
+        self.team_api = COROS_TEAM_API["2"]
         self.headers = None
         self.req = None
 
     async def login(self):
-        url = COROS_URL_DICT.get("LOGIN_URL")
+        url = f"{COROS_TEAM_API['2']}/account/login"
         headers = {
             "authority": "teamcnapi.coros.com",
             "accept": "application/json, text/plain, */*",
@@ -54,33 +57,44 @@ class Coros:
         data = {"account": self.account, "accountType": 2, "pwd": self.password}
         async with httpx.AsyncClient(timeout=TIME_OUT) as client:
             response = await client.post(url, json=data, headers=headers)
-            resp_json = response.json()
-            access_token = resp_json.get("data", {}).get("accessToken")
+            response.raise_for_status()
+            session = response.json().get("data") or {}
+            access_token = session.get("accessToken")
             if not access_token:
-                raise Exception(  # noqa: TRY002
-                    "============Login failed! please check your account and password==========="
-                )
+                raise ValueError("COROS login failed; check the account and password")
+            region = str(session.get("regionId") or "2")
+            if region not in COROS_TEAM_API:
+                raise ValueError("Unsupported COROS account region")
+            self.team_api = COROS_TEAM_API[region]
             self.headers = {
                 "accesstoken": access_token,
-                "cookie": f"CPL-coros-region=2; CPL-coros-token={access_token}",
+                "cookie": f"CPL-coros-region={region}; CPL-coros-token={access_token}",
             }
-            self.is_only_running = is_only_running
             self.req = httpx.AsyncClient(timeout=TIME_OUT, headers=self.headers)
-        await client.aclose()
 
     async def init(self):
         await self.login()
 
-    async def fetch_activity_ids_types(self, only_run):
+    async def fetch_activity_ids_types(self, only_run, *, limit=None):
         page_number = 1
         all_activities_ids_types = []
 
         mode_list_str = "100,101,102,103" if only_run else ""
         while True:
-            url = f"{COROS_URL_DICT.get('ACTIVITY_LIST')}?&modeList={mode_list_str}&pageNumber={page_number}&size=20"
-            response = await self.req.get(url)
+            url = f"{self.team_api}/activity/query"
+            response = await self.req.get(
+                url,
+                params={
+                    "modeList": mode_list_str,
+                    "pageNumber": page_number,
+                    "size": 20,
+                },
+            )
+            response.raise_for_status()
             data = response.json()
-            activities = data.get("data", {}).get("dataList", None)
+            if data.get("result") not in (None, "0000", 0):
+                raise ValueError("COROS rejected the activity list request")
+            activities = (data.get("data") or {}).get("dataList")
             if not activities:
                 break
             for activity in activities:
@@ -89,35 +103,42 @@ class Coros:
                 if label_id is None:
                     continue
                 all_activities_ids_types.append([label_id, sport_type])
+                if len(all_activities_ids_types) == limit:
+                    return all_activities_ids_types
 
             page_number += 1
 
         return all_activities_ids_types
 
-    async def download_activity(self, label_id, sport_type, file_type):
+    async def download_activity(self, label_id, sport_type, file_type, *, target=None):
         if sport_type == 101 and file_type == "gpx":
             print(
                 f"Sport type {sport_type} is not supported in {file_type} file. The activity will be ignored"
             )
             return None, None
         download_folder = FOLDER_DICT[file_type]
-        download_url = (
-            f"{COROS_URL_DICT.get('DOWNLOAD_URL')}?labelId={label_id}&sportType={sport_type}"
-            f"&fileType={COROS_TYPE_DICT[file_type]}"
-        )
+        download_url = f"{self.team_api}/activity/detail/download"
         file_url = None
         fname = ""
         file_path = ""
         try:
-            response = await self.req.post(download_url)
+            response = await self.req.post(
+                download_url,
+                params={
+                    "labelId": label_id,
+                    "sportType": sport_type,
+                    "fileType": COROS_TYPE_DICT[file_type],
+                },
+            )
+            response.raise_for_status()
             resp_json = response.json()
             file_url = resp_json.get("data", {}).get("fileUrl")
             if not file_url:
                 print(f"No file URL found for label_id {label_id}")
                 return None, None
 
-            fname = os.path.basename(file_url)
-            file_path = os.path.join(download_folder, fname)
+            fname = os.path.basename(urlsplit(file_url).path)
+            file_path = target or os.path.join(download_folder, fname)
 
             async with self.req.stream("GET", file_url) as response:
                 response.raise_for_status()
@@ -127,12 +148,11 @@ class Coros:
             return label_id, fname
         except httpx.HTTPStatusError as exc:
             print(
-                f"Failed to download {file_url} with status code {response.status_code}: {exc}"
+                f"COROS activity {label_id} download failed: HTTP {exc.response.status_code}"
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"Error occurred while downloading {file_url}: {exc}")
+            print(f"COROS activity {label_id} download failed: {type(exc).__name__}")
         if file_path and os.path.exists(file_path):
-            print(f"Delete the corrupted fit file: {fname}")
             os.remove(file_path)
 
         return None, None

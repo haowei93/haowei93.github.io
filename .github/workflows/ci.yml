@@ -35,6 +35,9 @@ jobs:
       - name: Test Health Auto Export and Drive sync
         run: python -m pytest -q test_health_auto_export.py test_health_auto_export_drive.py
 
+      - name: Test COROS to Garmin sync
+        run: python -m pytest -q test_coros_to_garmin_cn.py
+
       - name: Check formatting (black)
         run: black . --diff --color && black . --check
 

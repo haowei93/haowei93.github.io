@@ -1118,6 +1118,16 @@ python run_page/coros_sync.py ${{ secrets.COROS_ACCOUNT }} ${{ secrets.COROS_PAS
 
 </details>
 
+### COROS 高驰同步到 Garmin 中国区
+
+`coros_to_garmin_cn` 模式将 COROS 运动的 FIT 文件直接上传到 Garmin Connect 中国区。这是独立的 Garmin 备份模式。需要生成本站活动数据时，使用 `coros` 模式。
+
+- 在 GitHub Actions 配置 Secrets `COROS_ACCOUNT`、`COROS_PASSWORD` 和 `GARMIN_SECRET_STRING_CN`。
+- Run Data Sync 默认使用 `coros_to_garmin_cn`，每天北京时间 08:00 触发。若仓库已设置变量 `RUN_TYPE`，该值优先。首次可将 `COROS_GARMIN_LIMIT` 设为 `1`，手动运行一次并在 Garmin Connect 检查结果。日常默认检查最近 30 条，补录历史时可提高该值。
+- Actions 缓存上传回执。Garmin 明确返回已存在的活动也会记为完成。FIT 文件只在上传期间保存在临时目录。
+
+本地在环境中设置同名凭据后，可以先用 `uv run python run_page/coros_to_garmin_cn.py --dry-run --limit 1` 验证 COROS 登录和列表查询。去掉 `--dry-run` 才会上传。
+
 ### iGPSPORT
 
 <details>
