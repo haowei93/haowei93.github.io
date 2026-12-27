@@ -1,0 +1,29 @@
+run_page/garmin_sync.py
+  s_63c1d905e79bef::t_1c9206f6e23829 161,164-165,167-168,170
+README-CN.md
+  s_63c1d905e79bef::t_9e3ccc854f683b 1121-1130
+.github/workflows/ci.yml
+  s_63c1d905e79bef::t_61c6d1d2bb253c 38-40
+run_page/coros_sync.py
+  s_63c1d905e79bef::t_7f44f7b3547b2f 6,14-17,34-35,40,60-62,64-68,71,78,84-86,92-93,95-97,106-107,113,120,125-126,132-133,140-141,151,154
+.github/workflows/run_data_sync.yml
+  s_63c1d905e79bef::t_69a90aa941c161 22,40,113,158-181,318,334,347,352,363,376
+.gitignore
+  s_63c1d905e79bef::t_07cda48458a181 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "af5ddf8c8c5668b6ea6922ab43b8c77917e6e365",
+  "prompts": {},
+  "sessions": {
+    "s_63c1d905e79bef": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a207cc-09be-7ce0-9322-8880eba1d5d8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "chenhaowei <chenhaowei@didiglobal.com>"
+    }
+  }
+}
